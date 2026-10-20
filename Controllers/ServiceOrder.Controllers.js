@@ -477,13 +477,20 @@ const createServiceOrder = async (req, res, forcedServiceType) => {
         try {
             const shopTitle = shop.name || "";
             const productsCountText = verifiedItems.map(item => `${item.quantity} ${item.productName || item.variantName || ""}`.trim()).filter(Boolean).join(" ");
-            const smsText = `${shopTitle} ${productsCountText}`.trim();
+            const smsText = `${shopTitle} ${productsCountText} عدد ${savedOrder.orderId} شماره سفارش`.trim();
 
             smsController.RecciveOrderForShop(smsText).then((data) => {
                 console.log('SMS sent successfully: RecciveOrderForShop', data);
             }).catch((error) => {
                 console.error('Failed to send SMS: RecciveOrderForShop', error.message);
             });
+
+               smsController.RecciveOrderForShopOwnerShop(smsText,shop.phone).then((data) => {
+                console.log('SMS sent successfully: RecciveOrsderForShop', data);
+            }).catch((error) => {
+                console.error('Failed to send SMS: RecciveOrderForShop', error.message);
+            });
+
         } catch (smsErr) {
             console.error('Error preparing SMS for shop order:', smsErr);
         }

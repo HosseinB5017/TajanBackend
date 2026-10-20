@@ -31,13 +31,19 @@ const CreateUserAddress = async (req, res, next) => {
 
 const UpdateUserAddress = async (req, res, next) => {
     try {
-        const updatedService = await ObjectModel.findByIdAndUpdate(req.params.id, req.body, {new: true});
-        if (!updatedService)
-            return res.status(200).json({error: erorrs.notFound_404});
+        const updates = {...req.body};
+        delete updates._id;
+        delete updates.user;
 
-        var resultObj = await ObjectModel.findById(updatedService._id);
+        const updatedAddress = await ObjectModel.findOneAndUpdate(
+            {_id: req.params.id, user: req.user.id},
+            {$set: updates},
+            {new: true, runValidators: true}
+        );
+        if (!updatedAddress)
+            return res.status(404).json({error: erorrs.notFound_404});
 
-        res.status(200).json(resultObj);
+        res.status(200).json(updatedAddress);
 
     } catch (error) {
         if (error.code === 11000) {

@@ -12,7 +12,7 @@ const  ChargeWalletForUserBodyId = '422830';
 const  RegisterWithrawForUserBodyId = '422836';
 const  ConfirmWithrawForUserBodyId = '422839';
 const  RecciveWithrawForAdminBodyId = '422842';
-const  RecciveOrderForShopBodyId = '543817';
+const  RecciveOrderForShopBodyId = '559360';
 
 const  driverNumber ='09105696394';
 const  adminNumber = '09156604838';
@@ -86,6 +86,21 @@ function RecciveOrderForShop(  text = '') {
     });
 }
 
+
+function RecciveOrderForShopOwnerShop(  text = '' , ownerShop) {
+    return new Promise((resolve, reject) => {
+        const api = new MelipayamakApi(username, password);
+        const sms = api.sms();
+
+        sms.sendByBaseNumber(text, ownerShop, RecciveOrderForShopBodyId)
+            .then(response => {
+                resolve(response);
+            })
+            .catch(error => {
+                reject(error);
+            });
+    });
+}
 
 function RecciveOrderForDriver(  text = '') {
     return new Promise((resolve, reject) => {
@@ -165,4 +180,4 @@ function RecciveWithdrawalForAdmin(  text = '') {
             });
     });
 }
-module.exports = {sendSMSToAdmin ,sendCreateOrderForUser, RecciveOrderForAdmin, RecciveOrderForDriver, RecciveOrderForShop, ChargeWalletForUser,WithdrawalForUser ,WithdrawalConfirmationForUser ,  RecciveWithdrawalForAdmin , sendOtp}
+module.exports = {sendSMSToAdmin ,sendCreateOrderForUser, RecciveOrderForAdmin, RecciveOrderForDriver, RecciveOrderForShop, ChargeWalletForUser,WithdrawalForUser ,WithdrawalConfirmationForUser,RecciveOrderForShopOwnerShop ,  RecciveWithdrawalForAdmin , sendOtp}
