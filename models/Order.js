@@ -8,9 +8,15 @@ const OrderSchema = new mongoose.Schema(
         wastes : [{
                 item: {type: schema.Types.ObjectId, ref: 'Waste'},
                 count: {type:  Number, default: 0},
-                price: {type: Number, default: 0},       // قیمت واحد لحظه ثبت سفارش (snapshot)
+            price: {type: Number, default: null},   // null means the historical unit price is unknown
                 title: {type: String, default: ''}        // نام پسماند لحظه ثبت سفارش (snapshot)
         }],
+        tariffSnapshot: [{
+            item: {type: schema.Types.ObjectId, ref: 'Waste', required: true},
+            price: {type: Number, required: true},
+            title: {type: String, default: ''}
+        }],
+        tariffSnapshotAt: {type: Date, default: null},
         address : {type : schema.Types.ObjectId , ref : "Address"},
         user : {type : schema.Types.ObjectId , ref : "User"},
         totalPrice : {type : Number , default :0},
@@ -25,8 +31,19 @@ const OrderSchema = new mongoose.Schema(
         recciveTime : {type : Date , required : false},
         desc : {type : String , default:''}
     },
-    {timestamps: true},
+    {
+        timestamps: true,
+        toJSON: { transform: hideUntrustedLegacyPrices },
+        toObject: { transform: hideUntrustedLegacyPrices }
+    },
 );
+
+function hideUntrustedLegacyPrices(doc, ret) {
+    if (!ret.tariffSnapshotAt && Array.isArray(ret.wastes)) {
+        ret.wastes = ret.wastes.map((waste) => ({ ...waste, price: null }));
+    }
+    return ret;
+}
 
 OrderSchema.plugin(autoIncrement, { inc_field: 'orderId' });
 module.exports = mongoose.model("Order", OrderSchema);

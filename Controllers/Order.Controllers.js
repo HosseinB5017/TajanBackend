@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const erorrs = require("../Erorrs.js");
 const ObjectModel = require("../models/Order"); // مدل TimeSlot
 const collection = require("../Utils/Collections");
@@ -6,6 +7,7 @@ const WasteModel = require("../models/Waste")
 const Address = require("../models/UserAdress");
 const TimeSlot = require("../models/TimeSlot");
 const smsController = require("../Utils/SmSController");
+const { createTariffSnapshot, priceWasteRows } = require("../Utils/OrderPricing");
 
 const CreateOrder = async (req, res, next) => {
         try {
@@ -27,18 +29,26 @@ const CreateOrder = async (req, res, next) => {
                 return res.status(400).json({error: "این بازه معتبر نیست یا ظرفیت پر شده است"});
             }
 
-            // 4️⃣ کم کردن ظرفیت از اسلات انتخاب‌شده
-            await TimeSlot.updateOne(
-                {"slots._id": req.body.slot},
+            // 4️⃣ تعرفه‌ها را پیش از ثبت سفارش snapshot می‌کنیم.
+            const tariffRecords = await WasteModel.find({ active: true }).select("_id price title").lean();
+
+            // 5️⃣ کم کردن ظرفیت از اسلات انتخاب‌شده
+            const capacityUpdate = await TimeSlot.updateOne(
+                {"slots._id": req.body.slot, "slots.remaining": {$gt: 0}},
                 {$inc: {"slots.$.remaining": -1}}
             );
+            if (!capacityUpdate.modifiedCount) {
+                return res.status(400).json({error: "این بازه معتبر نیست یا ظرفیت پر شده است"});
+            }
 
-            // 5️⃣ ساخت سفارش با نگه‌داری هر دو ID
+            // 6️⃣ ساخت سفارش با نگه‌داری هر دو ID و تعرفه‌های زمان ثبت
             const requestObj = {
                 address: req.body.address,
                 timeSlot: timeSlot._id, // شناسه روز
                 slot: req.body.slot,    // شناسه بازه ساعتی
-                user: req.user.id
+                user: req.user.id,
+                tariffSnapshot: createTariffSnapshot(tariffRecords),
+                tariffSnapshotAt: new Date()
             };
 
             const newOrder = await new ObjectModel(requestObj).save();
@@ -90,34 +100,44 @@ const CreateOrder = async (req, res, next) => {
 const UpdateOrder = async (req, res, next) => {
     try {
         const updateData = { ...req.body };
+        // Prices and tariff snapshots are server-owned; never accept them from the client.
+        delete updateData.totalPrice;
+        delete updateData.tariffSnapshot;
+        delete updateData.tariffSnapshotAt;
 
-        // اگر wastes ارسال شده، قیمت لحظه‌ای هر آیتم رو snapshot بگیر
+        const order = await ObjectModel.findById(req.params.id);
+        if (!order) return res.status(404).json({ error: erorrs.notFound_404 });
+
         if (updateData.wastes && Array.isArray(updateData.wastes)) {
-            let total = 0;
-            const enrichedWastes = [];
-            for (let w of updateData.wastes) {
-                const wasteItem = await WasteModel.findById(w.item);
-                const snapshotPrice = wasteItem ? (wasteItem.price || 0) : 0;
-                const snapshotTitle = wasteItem ? (wasteItem.title || '') : '';
-                total += snapshotPrice * (w.count || 0);
-                enrichedWastes.push({
-                    item: w.item,
-                    count: w.count || 0,
-                    price: snapshotPrice,
-                    title: snapshotTitle
-                });
+            for (const row of updateData.wastes) {
+                const count = Number(row.count || 0);
+                if (!row.item || !Number.isFinite(count) || count < 0) {
+                    return res.status(400).json({ error: "هر ردیف باید پسماند معتبر و وزن غیرمنفی داشته باشد" });
+                }
             }
-            updateData.wastes = enrichedWastes;
-            updateData.totalPrice = Math.round(total);
+            const priced = priceWasteRows(updateData.wastes, order.wastes, order.tariffSnapshot, Boolean(order.tariffSnapshotAt));
+            updateData.wastes = priced.rows;
+            // Legacy orders with no reliable tariff retain their recorded total.
+            if (priced.totalPrice !== null) updateData.totalPrice = priced.totalPrice;
+        } else if (Object.prototype.hasOwnProperty.call(updateData, "wastes")) {
+            return res.status(400).json({ error: "لیست پسماندها نامعتبر است" });
         }
 
         const updatedOrder = await ObjectModel.findByIdAndUpdate(
             req.params.id,
             updateData,
-            { new: true }
+            { new: true, runValidators: true }
         );
         if (!updatedOrder)
             return res.status(200).json({ error: erorrs.notFound_404 });
+
+        if (order.status === "collected" && updateData.wastes && updateData.totalPrice !== undefined) {
+            const user = await UserModel.findById(order.user);
+            if (user) {
+                user.finance = Number(user.finance || 0) + updatedOrder.totalPrice - Number(order.totalPrice || 0);
+                await user.save();
+            }
+        }
 
         const resultObj = await ObjectModel.findById(updatedOrder._id)
             .populate("user")
@@ -174,7 +194,11 @@ const ReceiveOrder = async (req, res) => {
         const orderId = req.params.id;
         const { wastes, desc } = req.body;
 
-        const order = await ObjectModel.findById(orderId).populate("wastes.item");
+        if (!Array.isArray(wastes)) {
+            return res.status(400).json({ error: "لیست پسماندها نامعتبر است" });
+        }
+
+        const order = await ObjectModel.findById(orderId);
         if (!order)
             return res.status(404).json({ error: erorrs.OrderNotExist });
 
@@ -183,39 +207,25 @@ const ReceiveOrder = async (req, res) => {
             return res.status(400).json({ error: erorrs.userFound_404 });
 
         const wasCollectedBefore = order.status === "collected";
-
-        // اگر قبلاً جمع‌آوری شده بود → برگشت مقادیر قبلی
-        if (wasCollectedBefore) {
-            user.finance -= order.totalPrice || 0;
-            user.score -= 5;
-            if (user.score < 0) user.score = 0;
+        for (const row of wastes) {
+            const count = Number(row.count || 0);
+            if (!row.item || !Number.isFinite(count) || count < 0) {
+                return res.status(400).json({ error: "هر ردیف باید پسماند معتبر و وزن غیرمنفی داشته باشد" });
+            }
         }
 
-        // آپدیت سفارش
-        order.wastes = wastes;
+        const oldTotalPrice = Number(order.totalPrice || 0);
+        const priced = priceWasteRows(wastes, order.wastes, order.tariffSnapshot, Boolean(order.tariffSnapshotAt));
+        order.wastes = priced.rows;
         order.desc = desc;
+        if (priced.totalPrice !== null) order.totalPrice = priced.totalPrice;
 
-        // محاسبه مجدد totalPrice و snapshot قیمت لحظه‌ای هر آیتم
-        let total = 0;
-        const enrichedWastes = [];
-        for (let w of wastes) {
-            const wasteItem = await WasteModel.findById(w.item);
-            const snapshotPrice = wasteItem ? (wasteItem.price || 0) : 0;
-            const snapshotTitle = wasteItem ? (wasteItem.title || '') : '';
-            total += snapshotPrice * (w.count || 0);
-            enrichedWastes.push({
-                item: w.item,
-                count: w.count || 0,
-                price: snapshotPrice,
-                title: snapshotTitle
-            });
-        }
-        order.wastes = enrichedWastes;
-        order.totalPrice = Math.round(total);
-
-        // اضافه کردن مقادیر جدید
-        user.finance += Math.round(total);
-        user.score += 5;
+        // Keep the stored total for legacy orders whose historical tariff cannot be recovered.
+        const walletAdjustment = wasCollectedBefore
+            ? order.totalPrice - oldTotalPrice
+            : order.totalPrice;
+        user.finance = Number(user.finance || 0) + walletAdjustment;
+        if (!wasCollectedBefore) user.score = Number(user.score || 0) + 5;
 
         // وضعیت و زمان دریافت
         order.status = "collected";
@@ -233,17 +243,19 @@ const ReceiveOrder = async (req, res) => {
 
         const amountText = Intl.NumberFormat('fa-IR', {
             maximumFractionDigits: 0
-        }).format(order.totalPrice || 0) + " هزار تومان";
+        }).format(Math.abs(walletAdjustment)) + " هزار تومان";
 
         // ارسال SMS فقط بعد از موفقیت
-        smsController
-            .ChargeWalletForUser(user.username, amountText)
-            .then((data) => {
-                console.log('SMS sent successfully: ChargeWalletForUser', data);
-            })
-            .catch((error) => {
-                console.error('Failed to send SMS: ChargeWalletForUser', error.message);
-            });
+        if (walletAdjustment > 0) {
+            smsController
+                .ChargeWalletForUser(user.username, amountText)
+                .then((data) => {
+                    console.log('SMS sent successfully: ChargeWalletForUser', data);
+                })
+                .catch((error) => {
+                    console.error('Failed to send SMS: ChargeWalletForUser', error.message);
+                });
+        }
 
         res.status(200).json(updatedOrder);
 
@@ -388,7 +400,10 @@ const GetOrdersBySortTime = async (req, res) => {
             const enriched = data.map(order => {
                 const selectedSlot =
                     order.timeSlot?.slots?.find(s => s._id.toString() === order.slot.toString()) || null;
-                return {...order, selectedSlot};
+                const wastes = !order.tariffSnapshotAt && Array.isArray(order.wastes)
+                    ? order.wastes.map((waste) => ({ ...waste, price: null }))
+                    : order.wastes;
+                return {...order, wastes, selectedSlot};
             });
 
             const count = await ObjectModel.countDocuments(filter);
