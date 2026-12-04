@@ -16,7 +16,7 @@ const  RecciveOrderForShopBodyId = '559360';
 
 const  driverNumber ='09105696394';
 const  adminNumber = '09156604838';
-const  paykNumber = '09928896946';
+const  paykNumber = '09381388448';
 
  async function sendSMSToAdmin(msg ) {
         try {
