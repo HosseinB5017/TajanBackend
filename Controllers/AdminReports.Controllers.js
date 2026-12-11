@@ -38,6 +38,7 @@ function bucket(date, granularity, timezone) {
     return localDate.toISOString().slice(0, 10);
 }
 const num = (v) => Number(v) || 0;
+const wasteQuantity = (row) => row.quantity == null ? num(row.count) : num(row.quantity);
 const shopNet = (o) => num(o.finalPrice) || Math.max(0, num(o.totalPrice) + num(o.deliveryFee) - num(o.discount));
 const paid = (o) => ["paid", "completed"].includes(o.paymentStatus);
 const cancelled = (o) => ["cancelled", "rejected"].includes(o.status);
@@ -70,10 +71,10 @@ exports.summary = async (req, res) => {
             User.countDocuments({ createdAt: q.filters.createdAt }),
             Shop.countDocuments({ createdAt: q.filters.createdAt, ...(req.query.shopType ? { shopType: req.query.shopType } : {}), ...(req.query.shopId ? { _id: req.query.shopId } : {}) })
         ]);
-        const wasteQuantity = wasteOrders.reduce((s, o) => s + (o.wastes || []).reduce((n, w) => n + num(w.quantity), 0), 0);
-        const wSummary = { orders: wasteOrders.length, completedOrders: wasteOrders.filter(o => o.status === "collected").length, cancelledOrders: wasteOrders.filter(o => o.status === "cancelled").length, collectedQuantity: wasteQuantity, quantityUnit: "kg" };
+        const totalWasteQuantity = wasteOrders.reduce((s, o) => s + (o.wastes || []).reduce((n, w) => n + wasteQuantity(w), 0), 0);
+        const wSummary = { orders: wasteOrders.length, completedOrders: wasteOrders.filter(o => o.status === "collected").length, cancelledOrders: wasteOrders.filter(o => o.status === "cancelled").length, collectedQuantity: totalWasteQuantity, quantityUnit: "mixed" };
         const seriesMap = new Map();
-        for (const o of wasteOrders) { const k = bucket(o.createdAt, q.range.granularity, q.range.timezone); const x = seriesMap.get(k) || { bucket: k, wasteOrders: 0, wasteQuantity: 0, shopOrders: 0, shopNetAmount: 0 }; x.wasteOrders++; x.wasteQuantity += (o.wastes || []).reduce((n,w)=>n+num(w.quantity),0); seriesMap.set(k,x); }
+        for (const o of wasteOrders) { const k = bucket(o.createdAt, q.range.granularity, q.range.timezone); const x = seriesMap.get(k) || { bucket: k, wasteOrders: 0, wasteQuantity: 0, shopOrders: 0, shopNetAmount: 0 }; x.wasteOrders++; x.wasteQuantity += (o.wastes || []).reduce((n,w)=>n+wasteQuantity(w),0); seriesMap.set(k,x); }
         for (const o of shopOrders) { const k = bucket(o.createdAt, q.range.granularity, q.range.timezone); const x = seriesMap.get(k) || { bucket:k,wasteOrders:0,wasteQuantity:0,shopOrders:0,shopNetAmount:0 }; x.shopOrders++; x.shopNetAmount += shopNet(o); seriesMap.set(k,x); }
         return res.json({ range:q.range, summary:{ waste:wSummary, shops:amountSummary(shopOrders), users:{new:newUsers}, shopsCreated }, series:[...seriesMap.values()].sort((a,b)=>a.bucket.localeCompare(b.bucket)), updatedAt:new Date().toISOString() });
     } catch (e) { return sendError(res,e); }
@@ -83,13 +84,13 @@ exports.waste = async (req, res) => {
     try {
         const q=parseRange(req.query), filter={...q.filters};
         if (req.query.cityId) { const addresses=await require("../models/UserAdress").find({"Address.city":req.query.cityId}).distinct("_id"); filter.address={$in:addresses}; }
-        const [docs,total]=await Promise.all([Order.find(filter).sort({createdAt:-1}).skip((q.page-1)*q.perPage).limit(q.perPage).populate("wastes.item","title").populate("address","Address").lean(),Order.countDocuments(filter)]);
+        const [docs,total]=await Promise.all([Order.find(filter).sort({createdAt:-1}).skip((q.page-1)*q.perPage).limit(q.perPage).populate("wastes.item","title").populate({path:"address",populate:{path:"Address.city",select:"name"}}).lean(),Order.countDocuments(filter)]);
         const all=await Order.find(filter).select("status wastes createdAt address").populate("wastes.item","title").populate({path:"address",populate:{path:"Address.city",select:"name"}}).lean();
         const statusMap={}, wasteMap={}, cityMap={};
-        for(const o of all){ statusMap[o.status]=(statusMap[o.status]||0)+1; const city=o.address?.Address?.city; const cityId=city?._id?.toString()||"unknown", title=city?.name?.fa||city?.name?.en||"نامشخص"; cityMap[cityId] ||= {cityId,title,orders:0}; cityMap[cityId].orders++; for(const w of o.wastes||[]){const id=w.item?._id?.toString()||"unknown"; wasteMap[id] ||= {wasteId:id,title:w.title||w.item?.title||"",quantity:0,unit:w.unit||"kg"}; wasteMap[id].quantity+=num(w.quantity);}}
-        const sum={orders:all.length,completedOrders:all.filter(o=>o.status==="collected").length,cancelledOrders:all.filter(o=>o.status==="cancelled").length,collectedQuantity:all.reduce((s,o)=>s+(o.wastes||[]).reduce((n,w)=>n+num(w.quantity),0),0),quantityUnit:"kg"};
-        const ser=addSeries(all,q.range,o=>(o.wastes||[]).reduce((n,w)=>n+num(w.quantity),0)).map(x=>({bucket:x.bucket,orders:x.orders,quantity:x.amount}));
-        return res.json({range:q.range,summary:sum,series:ser,breakdowns:{statuses:Object.entries(statusMap).map(([key,count])=>({key,count})),wastes:Object.values(wasteMap),cities:Object.values(cityMap)},data:docs.map(o=>({orderId:o.orderId,createdAt:o.createdAt,status:o.status,city:o.address?.Address?.city?.name?.fa||o.address?.Address?.city?.name?.en||"",items:(o.wastes||[]).map(w=>({title:w.title||w.item?.title||"",quantity:num(w.quantity),unit:w.unit||"kg"}))})),pagination:{page:q.page,perPage:q.perPage,total}});
+        for(const o of all){ statusMap[o.status]=(statusMap[o.status]||0)+1; const city=o.address?.Address?.city; const cityId=city?._id?.toString()||"unknown", title=city?.name?.fa||city?.name?.en||"??????"; cityMap[cityId] ||= {cityId,title,orders:0}; cityMap[cityId].orders++; for(const w of o.wastes||[]){const id=w.item?._id?.toString()||"unknown", unit=w.unit||""; const key=`${id}:${unit}`; wasteMap[key] ||= {wasteId:id,title:w.title||w.item?.title||"",quantity:0,unit}; wasteMap[key].quantity+=wasteQuantity(w);}}
+        const sum={orders:all.length,completedOrders:all.filter(o=>o.status==="collected").length,cancelledOrders:all.filter(o=>o.status==="cancelled").length,collectedQuantity:all.reduce((s,o)=>s+(o.wastes||[]).reduce((n,w)=>n+wasteQuantity(w),0),0),quantityUnit:"mixed"};
+        const ser=addSeries(all,q.range,o=>(o.wastes||[]).reduce((n,w)=>n+wasteQuantity(w),0)).map(x=>({bucket:x.bucket,orders:x.orders,quantity:x.amount}));
+        return res.json({range:q.range,summary:sum,series:ser,breakdowns:{statuses:Object.entries(statusMap).map(([key,count])=>({key,count})),wastes:Object.values(wasteMap),cities:Object.values(cityMap)},data:docs.map(o=>({orderId:o.orderId,createdAt:o.createdAt,status:o.status,city:o.address?.Address?.city?.name?.fa||o.address?.Address?.city?.name?.en||"",items:(o.wastes||[]).map(w=>({title:w.title||w.item?.title||"",quantity:wasteQuantity(w),unit:w.unit||""}))})),pagination:{page:q.page,perPage:q.perPage,total}});
     } catch(e){return sendError(res,e);}
 };
 
