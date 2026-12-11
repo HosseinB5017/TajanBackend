@@ -8,6 +8,8 @@ const OrderSchema = new mongoose.Schema(
         wastes : [{
                 item: {type: schema.Types.ObjectId, ref: 'Waste'},
                 count: {type:  Number, default: 0},
+                quantity: {type: Number, default: null},
+                unit: {type: String, default: ''},
             price: {type: Number, default: null},   // null means the historical unit price is unknown
                 title: {type: String, default: ''}        // نام پسماند لحظه ثبت سفارش (snapshot)
         }],
@@ -46,4 +48,6 @@ function hideUntrustedLegacyPrices(doc, ret) {
 }
 
 OrderSchema.plugin(autoIncrement, { inc_field: 'orderId' });
+OrderSchema.index({ createdAt: 1, status: 1 });
+OrderSchema.index({ address: 1, createdAt: 1 });
 module.exports = mongoose.model("Order", OrderSchema);

@@ -40,6 +40,8 @@ const priceWasteRows = (incomingRows, previousRows = [], tariffSnapshot = [], al
         return {
             item: itemId,
             count,
+            quantity: row.quantity == null ? null : Number(row.quantity),
+            unit: typeof row.unit === "string" ? row.unit : "",
             price,
             title: (previousRow && previousRow.title) || (snapshot && snapshot.title) || row.title || ""
         };
